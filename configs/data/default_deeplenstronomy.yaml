@@ -1,0 +1,22 @@
+simulation:
+  dataset_size_total: 800
+  nites: [-15, -10, -5, 0, 5, 10, 15]
+  bands: [g, r, i, z]
+  numPix: 64
+  pixel_scale: 0.20
+  seed: 42
+  fractions:
+    lensed_sn: 0.25
+    unlensed_sn: 0.25
+    static_lens: 0.25
+    static_nonlens: 0.25
+
+packaging:
+  positive_classes: [lensed_sn]
+  metadata_fields:
+    - num_source_images
+
+output:
+  outdir: ./runs/data_default
+  packed_name: lensed_sn_packed
+  verbose: true
