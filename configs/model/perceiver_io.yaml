@@ -1,0 +1,16 @@
+name: perceiver_io_high_upside
+fusion: perceiver_io
+hidden_dim: 192
+dropout: 0.15
+image_backbone: convnext
+image_temporal_model: transformer
+image_temporal_layers: 2
+image_temporal_heads: 4
+lightcurve_encoder: transformer
+lightcurve_depth: 2
+lightcurve_heads: 4
+fusion_depth: 5
+fusion_heads: 4
+num_latents: 48
+metadata_hidden_dim: 192
+modality_dropout: 0.10

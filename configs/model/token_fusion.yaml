@@ -1,0 +1,15 @@
+name: token_fusion
+fusion: token_transformer
+hidden_dim: 160
+dropout: 0.15
+image_backbone: convnext
+image_temporal_model: transformer
+image_temporal_layers: 2
+image_temporal_heads: 4
+lightcurve_encoder: transformer
+lightcurve_depth: 2
+lightcurve_heads: 4
+fusion_depth: 3
+fusion_heads: 4
+metadata_hidden_dim: 160
+modality_dropout: 0.10

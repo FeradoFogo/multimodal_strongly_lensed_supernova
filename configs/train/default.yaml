@@ -1,0 +1,26 @@
+seed: 42
+batch_size: 16
+num_workers: 0
+
+train_fraction: 0.70
+val_fraction: 0.15
+
+learning_rate: 0.0008
+weight_decay: 0.0001
+max_epochs: 35
+scheduler: cosine
+
+loss: focal
+focal_alpha: 0.35
+focal_gamma: 2.0
+balanced_sampler: true
+
+amp: true
+grad_clip: 1.0
+ema_decay: 0.999
+
+early_stopping_metric: auprc
+early_stopping_mode: max
+early_stopping_patience: 8
+
+threshold_metric: f1

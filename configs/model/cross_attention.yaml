@@ -1,0 +1,14 @@
+name: cross_attention_strong
+fusion: cross_attention
+hidden_dim: 192
+dropout: 0.15
+image_backbone: convnext
+image_temporal_model: transformer
+image_temporal_layers: 3
+image_temporal_heads: 4
+lightcurve_encoder: transformer
+lightcurve_depth: 3
+lightcurve_heads: 4
+fusion_heads: 4
+metadata_hidden_dim: 192
+modality_dropout: 0.10
