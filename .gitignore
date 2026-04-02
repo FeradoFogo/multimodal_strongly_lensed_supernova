@@ -1,8 +1,7 @@
+/data/
+/runs/
+
 __pycache__/
 *.pyc
 *.pyo
 .ipynb_checkpoints/
-
-data/
-runs/
-wandb/
