@@ -1,10 +1,21 @@
 simulation:
   dataset_size_total: 800
-  nites: [-15, -10, -5, 0, 5, 10, 15]
-  bands: [g, r, i, z]
-  numPix: 64
-  pixel_scale: 0.20
   seed: 42
+
+  bands: [g, r, i, z]
+  nites: [-15, -10, -5, 0, 5, 10, 15]
+
+  # Rubin alert-like cutout size
+  numPix: 30
+  pixel_scale: 0.2
+
+  # Rubin/LSSTCam e2v-like values
+  read_noise: 5.40
+  ccd_gain: 1.51
+
+  # Used only by the static-sequence packaging fix above
+  static_noise_poisson_mean_e: 2.0
+
   fractions:
     lensed_sn: 0.25
     unlensed_sn: 0.25

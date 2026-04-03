@@ -3,6 +3,10 @@ from __future__ import annotations
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
+import shutil
+import tempfile
+import urllib.request
+import zipfile
 
 import numpy as np
 import pandas as pd
@@ -10,6 +14,103 @@ import yaml
 
 from lensedsn.data.packaging import save_packed_dataset
 from lensedsn.data.schema import PackedDatasetMeta
+
+def ensure_deeplenstronomy_timeseries_data(base_dir: str | Path | None = None) -> None:
+    """
+    Prepare local DeepLenstronomy time-series support files without relying on svn.
+    Creates:
+      filters/
+      seds/ia
+      seds/cc
+      seds/kn
+      seds/cc/SIMGEN_INCLUDE_NON1A.INPUT
+    under base_dir (default: current working directory).
+    """
+    base = Path(base_dir) if base_dir is not None else Path.cwd()
+
+    needed = [
+        base / "filters",
+        base / "seds" / "ia",
+        base / "seds" / "cc",
+        base / "seds" / "kn",
+        base / "seds" / "cc" / "SIMGEN_INCLUDE_NON1A.INPUT",
+    ]
+    if all(p.exists() for p in needed):
+        print("DeepLenstronomy time-series support files already present.")
+        return
+
+    url = "https://github.com/rmorgan10/deeplenstronomy_data/archive/refs/heads/master.zip"
+    print("Downloading DeepLenstronomy time-series support files...")
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmpdir = Path(tmpdir)
+        zip_path = tmpdir / "deeplenstronomy_data.zip"
+        urllib.request.urlretrieve(url, zip_path)
+
+        with zipfile.ZipFile(zip_path, "r") as zf:
+            zf.extractall(tmpdir)
+
+        extracted = tmpdir / "deeplenstronomy_data-master"
+        if not extracted.exists():
+            candidates = list(tmpdir.glob("deeplenstronomy_data-*"))
+            if not candidates:
+                raise FileNotFoundError(
+                    "Could not find extracted deeplenstronomy_data directory"
+                )
+            extracted = candidates[0]
+
+        filters_dst = base / "filters"
+        seds_dst = base / "seds"
+
+        if filters_dst.exists():
+            shutil.rmtree(filters_dst)
+        if seds_dst.exists():
+            shutil.rmtree(seds_dst)
+
+        shutil.copytree(extracted / "filters", filters_dst)
+        shutil.copytree(extracted / "seds", seds_dst)
+
+    print(f"Prepared local filters/ and seds/ directories under: {base}")
+
+
+def patch_pandas_for_deeplenstronomy() -> None:
+    """
+    Compatibility patches for older DeepLenstronomy releases:
+      1) restore DataFrame.append using pd.concat
+      2) map read_csv(delim_whitespace=True) to sep='\\s+'
+    Safe to call multiple times.
+    """
+    # Patch DataFrame.append if missing
+    if not hasattr(pd.DataFrame, "append"):
+        def _df_append(self, other, ignore_index=False, verify_integrity=False, sort=False):
+            if isinstance(other, list):
+                objs = [self, *other]
+            else:
+                objs = [self, other]
+            return pd.concat(
+                objs,
+                ignore_index=ignore_index,
+                verify_integrity=verify_integrity,
+                sort=sort,
+            )
+        pd.DataFrame.append = _df_append  # type: ignore[attr-defined]
+        print("Patched pandas.DataFrame.append for DeepLenstronomy compatibility.")
+
+    # Patch read_csv(delim_whitespace=True)
+    if not getattr(pd.read_csv, "_deeplenstronomy_compat", False):
+        _orig_read_csv = pd.read_csv
+
+        def _patched_read_csv(*args, **kwargs):
+            if "delim_whitespace" in kwargs:
+                dw = kwargs.pop("delim_whitespace")
+                if dw:
+                    kwargs.setdefault("sep", r"\s+")
+            return _orig_read_csv(*args, **kwargs)
+
+        _patched_read_csv._deeplenstronomy_compat = True  # type: ignore[attr-defined]
+        pd.read_csv = _patched_read_csv  # type: ignore[assignment]
+        print("Patched pandas.read_csv(delim_whitespace=...) for DeepLenstronomy compatibility.")
+
 
 
 def uniform(minimum: float, maximum: float) -> dict[str, Any]:
@@ -43,6 +144,39 @@ def tiny_mass_profile(center_x: float = 0.0, center_y: float = 0.0) -> dict[str,
     }
 
 
+def _apply_static_visit_noise(
+    ref_adu: np.ndarray,
+    read_noise_e: float,
+    gain_e_per_adu: float,
+    poisson_mean_e: float,
+    rng: np.random.Generator,
+) -> np.ndarray:
+    """
+    Generate a fresh noisy visit from a static template-like image.
+
+    Assumption:
+      - ref_adu is approximately in ADU-like units
+      - gain_e_per_adu converts ADU -> electrons
+      - poisson_mean_e is a simple sky/background electron mean per pixel
+
+    We keep the reference/template fixed across epochs, but create a new
+    science image each epoch with fresh Poisson + read noise.
+    """
+    signal_e = np.clip(ref_adu, 0.0, None) * gain_e_per_adu
+    lam = np.clip(signal_e + poisson_mean_e, 0.0, None)
+
+    noisy_e = rng.poisson(lam).astype(np.float32)
+
+    if read_noise_e > 0.0:
+        noisy_e = noisy_e + rng.normal(
+            loc=0.0,
+            scale=read_noise_e,
+            size=ref_adu.shape,
+        ).astype(np.float32)
+
+    noisy_adu = (noisy_e - poisson_mean_e) / max(gain_e_per_adu, 1.0e-6)
+    return noisy_adu.astype(np.float32)
+
 def build_default_deeplenstronomy_config(cfg: dict[str, Any]) -> dict[str, Any]:
     sim = cfg["simulation"]
     dataset_size_total = int(sim["dataset_size_total"])
@@ -51,6 +185,9 @@ def build_default_deeplenstronomy_config(cfg: dict[str, Any]) -> dict[str, Any]:
     num_pix = int(sim["numPix"])
     pixel_scale = float(sim["pixel_scale"])
     seed = int(sim["seed"])
+
+    read_noise = float(sim.get("read_noise", 5.40))
+    ccd_gain = float(sim.get("ccd_gain", 1.51))
 
     fractions = sim.get("fractions", {})
     frac_lensed = float(fractions.get("lensed_sn", 0.25))
@@ -70,8 +207,8 @@ def build_default_deeplenstronomy_config(cfg: dict[str, Any]) -> dict[str, Any]:
                 "numPix": num_pix,
                 "pixel_scale": pixel_scale,
                 "psf_type": "GAUSSIAN",
-                "read_noise": 7.0,
-                "ccd_gain": 6.083,
+                "read_noise": read_noise,
+                "ccd_gain": ccd_gain,
             }
         },
         "SURVEY": {
@@ -224,15 +361,25 @@ def _time_features(requested_nites: np.ndarray) -> np.ndarray:
 
 
 def generate_raw_dataset(config_yaml_path: str | Path, verbose: bool = True):
+    """
+    Run DeepLenstronomy after preparing required time-series support files
+    and applying pandas compatibility patches.
+    """
+    config_yaml_path = Path(config_yaml_path)
+
+    # DeepLenstronomy expects filters/ and seds/ in the current working directory.
+    ensure_deeplenstronomy_timeseries_data(base_dir=Path.cwd())
+    patch_pandas_for_deeplenstronomy()
+
     try:
         import deeplenstronomy.deeplenstronomy as dl
     except Exception as exc:
         raise RuntimeError(
-            "DeepLenstronomy is required for synthetic generation. Install deeplenstronomy and lenstronomy first."
+            "DeepLenstronomy is required for synthetic generation. "
+            "Install deeplenstronomy and lenstronomy first."
         ) from exc
 
     return dl.make_dataset(str(config_yaml_path), verbose=verbose, return_planes=True)
-
 
 def package_deeplenstronomy_dataset(
     dataset,
@@ -244,7 +391,11 @@ def package_deeplenstronomy_dataset(
     num_pix = int(sim["numPix"])
     positive_classes = set(cfg.get("packaging", {}).get("positive_classes", ["lensed_sn"]))
     metadata_fields = cfg.get("packaging", {}).get("metadata_fields", ["num_source_images"])
-
+    read_noise_e = float(sim.get("read_noise", 5.40))
+    gain_e_per_adu = float(sim.get("ccd_gain", 1.51))
+    static_noise_poisson_mean_e = float(sim.get("static_noise_poisson_mean_e", 2.0))
+    rng = np.random.default_rng(int(sim.get("seed", 0)))
+    
     config_to_class = {
         "CONFIGURATION_1": "lensed_sn",
         "CONFIGURATION_2": "unlensed_sn",
@@ -334,19 +485,42 @@ def package_deeplenstronomy_dataset(
             else:
                 idx = int(group[0])
                 row = metadata.loc[idx]
-                ref = planes[idx, 0] + planes[idx, 1]
-                science_seq[:] = ref
+                ref = np.asarray(planes[idx, 0] + planes[idx, 1], dtype=np.float32)
+
+                # Keep the reference/template fixed across epochs, but generate a fresh
+                # noisy science visit at every requested epoch. This fixes the old bug
+                # where static objects were effectively tiled identically through time.
                 reference_seq[:] = ref
-                difference_seq[:] = 0.0
-                time_mask[:] = 1.0
+
+                for t in range(len(requested_nites)):
+                    noisy_visit = np.stack(
+                        [
+                            _apply_static_visit_noise(
+                                ref_adu=ref[b],
+                                read_noise_e=read_noise_e,
+                                gain_e_per_adu=gain_e_per_adu,
+                                poisson_mean_e=static_noise_poisson_mean_e,
+                                rng=rng,
+                            )
+                            for b in range(len(band_list))
+                        ],
+                        axis=0,
+                    ).astype(np.float32)
+
+                    science_seq[t] = noisy_visit
+                    difference_seq[t] = noisy_visit - ref
+                    time_mask[t] = 1.0
+
                 if num_images_col is not None and pd.notnull(row[num_images_col]):
                     try:
                         n_source_images_values.append(float(row[num_images_col]))
                     except Exception:
                         pass
+
                 for field in metadata_fields:
                     if field in metadata.columns and pd.notnull(row[field]):
                         per_system_metadata[field] = float(row[field])
+
 
             num_source_images = float(np.nanmedian(n_source_images_values)) if n_source_images_values else np.nan
             if "num_source_images" in per_system_metadata:
